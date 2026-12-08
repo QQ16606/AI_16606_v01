@@ -1,0 +1,24 @@
+# Node / Electron 构建产物
+node_modules/
+dist/
+源码/node_modules/
+源码/dist/
+build/
+源码/build/
+
+# 二进制与 ffmpeg（体积大，统一走 Releases，不进源码仓库）
+AI_16606.exe
+AI_16606.exe.sha256
+ffmpeg.exe
+源码/ffmpeg.exe
+
+# 运行期产物与日志
+*.log
+logs/
+*.camtrace.jsonl
+*.tmp
+
+# 系统文件
+Thumbs.db
+desktop.ini
+.DS_Store
