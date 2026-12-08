@@ -1,0 +1,1558 @@
+<!DOCTYPE html>
+
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Copyright (c) 2026 ZCQ_12088016606 -->
+<!--
+  ProStream Recorder - 工业级实时录制系统
+  Copyright (c) 2026 ZCQ_12088016606
+  Licensed under the GNU General Public License v3.0 or later.
+  Full text in the LICENSE file, or <https://www.gnu.org/licenses/>.
+-->
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Flawless Screen Capture-AI _16606</title>
+    <style>
+        :root {
+            --primary: #00f2fe;
+            --accent: #4facfe;
+            --bg: #0a0b10;
+            --panel: rgba(255, 255, 255, 0.05);
+            --glass: rgba(255, 255, 255, 0.1);
+            --danger: #ff4b2b;
+            --success: #00e676;
+            --warning: #ffab00;
+        }
+
+        body {
+            margin: 0;
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+            background: var(--bg);
+            color: white;
+            display: flex;
+            justify-content: center;
+            align-items: flex-start;
+            min-height: 100vh;
+            /* 顶部留出字幕显示区，实际值由 fitPage() 按窗口高度实时算：
+               窗口够高 → 留满；窗口被往下拖矮 → 留白收缩，设置卡片上移把字幕挡住。 */
+            padding-top: 252px;
+            box-sizing: border-box;
+            overflow: hidden;
+        }
+
+        .app-container {
+            width: 900px;
+            /* v4.1:改成实色背景 —— 卡片要能盖住下面的字幕，不能半透明漏字。
+               颜色等于原「黑底 + 5% 白」叠加后的实际观感，肉眼无差。 */
+            background: #14151b;
+            backdrop-filter: blur(20px);
+            border: 1px solid var(--glass);
+            border-radius: 24px;
+            padding: 30px;
+            box-shadow: 0 25px 50px rgba(0,0,0,0.5);
+            /* 层级高于字幕：窗口变矮时卡片上滑，把字幕压在下层藏起来 */
+            position: relative;
+            z-index: 2;
+            flex: 0 0 auto;
+        }
+
+        header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 30px;
+            border-bottom: 1px solid var(--glass);
+            padding-bottom: 15px;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 1.5rem;
+            background: linear-gradient(45deg, var(--primary), var(--accent));
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            letter-spacing: 1px;
+        }
+
+        .grid-settings {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 20px;
+            margin-bottom: 30px;
+        }
+
+        .setting-group {
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        label {
+            font-size: 0.75rem;
+            color: #888;
+            text-transform: uppercase;
+            font-weight: bold;
+        }
+
+        select, input {
+            background: var(--glass);
+            border: 1px solid transparent;
+            color: white;
+            padding: 10px;
+            border-radius: 8px;
+            outline: none;
+            transition: 0.3s;
+        }
+
+        select:focus { border-color: var(--primary); }
+
+        .status-panel {
+            background: rgba(0,0,0,0.3);
+            border-radius: 12px;
+            padding: 20px;
+            margin-bottom: 30px;
+            font-family: 'Fira Code', monospace;
+            font-size: 0.85rem;
+        }
+
+        .status-line {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 5px;
+        }
+
+        .indicator {
+            padding: 2px 8px;
+            border-radius: 4px;
+            font-size: 0.7rem;
+        }
+
+        .tag-green { background: var(--success); color: black; }
+        .tag-orange { background: var(--warning); color: black; }
+
+        .controls {
+            display: flex;
+            gap: 15px;
+            justify-content: center;
+        }
+
+        button {
+            padding: 15px 40px;
+            border-radius: 50px;
+            border: none;
+            font-weight: bold;
+            cursor: pointer;
+            transition: 0.3s;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+
+        #startBtn {
+            background: linear-gradient(45deg, var(--primary), var(--accent));
+            color: #000;
+            box-shadow: 0 0 20px rgba(0, 242, 254, 0.3);
+        }
+
+        #startBtn:disabled { opacity: 0.3; cursor: not-allowed; filter: grayscale(1); }
+
+        #stopBtn {
+            background: var(--danger);
+            color: white;
+            display: none;
+        }
+
+        .recording-pulse {
+            width: 12px;
+            height: 12px;
+            background: red;
+            border-radius: 50%;
+            animation: pulse 1.5s infinite;
+        }
+
+        @keyframes pulse {
+            0% { transform: scale(1); opacity: 1; }
+            50% { transform: scale(1.5); opacity: 0.5; }
+            100% { transform: scale(1); opacity: 1; }
+        }
+
+        /* ===================================================================
+           顶部字幕显示（v4.1 新增）
+           渲染逻辑移植自「AI_16606」项目的字幕引擎：逐字随机彩色 + 霓虹发光
+           + 呼吸脉动 + 单/双排自动排版。
+           纯 DOM 渲染，不读取音频/视频、不参与任何录制与封装链路。
+           =================================================================== */
+        #subtitle-container {
+            position: fixed;
+            top: 30px;
+            left: 50%;
+            transform: translateX(-50%) scale(1);
+            width: max-content;
+            max-width: calc(100vw - 80px);
+            box-sizing: border-box;
+            font-family: 'Microsoft YaHei', 'PingFang SC', 'Hiragino Sans GB', Arial, sans-serif;
+            font-size: 52px;
+            font-weight: 700;
+            letter-spacing: 1px;
+            line-height: 1.24;
+            text-align: center;
+            padding: 14px 34px;
+            border-radius: 18px;
+            background: rgba(255, 255, 255, 0.035);
+            border: 1px solid rgba(255, 255, 255, 0.07);
+            box-shadow: 0 24px 70px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+            backdrop-filter: blur(14px);
+            -webkit-backdrop-filter: blur(14px);
+            white-space: nowrap;
+            word-break: normal;
+            overflow-wrap: normal;
+            /* 层级低于设置卡片：窗口拉矮时被卡片盖住 */
+            z-index: 0;
+            pointer-events: none;
+            animation: subtitlePulse 4s ease-in-out infinite;
+            will-change: transform, opacity;
+        }
+
+        #subtitle-container.two-line {
+            white-space: normal;
+            line-height: 1.18;
+        }
+
+        #subtitle-container.hidden { display: none !important; }
+
+        #subtitle-container .char {
+            display: inline-block;
+            text-shadow: 0 0 14px currentColor, 0 0 3px rgba(255, 255, 255, 0.25);
+            transition: color 0.45s ease;
+            margin: 0 1px;
+        }
+
+        @keyframes subtitlePulse {
+            0%, 100% { transform: translateX(-50%) scale(1); opacity: 0.88; }
+            50% { transform: translateX(-50%) scale(1.024); opacity: 1; }
+        }
+    </style>
+</head>
+<body>
+
+<!-- 顶部字幕显示区：仅渲染文字，不参与录制/封装 -->
+<div id="subtitle-container" aria-live="polite"></div>
+
+<div class="app-container">
+    <header>
+        <h1>PRO STREAM RECORDER <small style="font-size: 0.5em; vertical-align: middle; opacity: 0.6;">v2.0</small></h1>
+        <div id="timer" style="font-family: monospace; font-size: 1.2rem;">00:00:00</div>
+    </header>
+
+    <div class="grid-settings">
+        <div class="setting-group">
+            <label>视频编码器 (Codec)</label>
+            <select id="codecSelect">
+                <option value="av01.0.05M.08">AV1 (High Efficiency)</option>
+                <option value="vp09.00.10.08">VP9 (Google Standard)</option>
+                <option value="avc1.640028">H.264 (High Profile)</option>
+                <option value="vp8">VP8 (Legacy)</option>
+            </select>
+        </div>
+        <div class="setting-group">
+            <label>目标分辨率</label>
+            <select id="resSelect">
+                <option value="3840,2160">4K (2160p)</option>
+                <option value="2560,1440">2K (1440p)</option>
+                <option value="1920,1080" selected>FHD (1080p)</option>
+                <option value="1280,720">HD (720p)</option>
+            </select>
+        </div>
+        <div class="setting-group">
+            <label>帧率 (FPS)</label>
+            <select id="fpsSelect">
+                <option value="240">240 FPS (Ultra)</option>
+                <option value="120">120 FPS (Pro)</option>
+                <option value="60" selected>60 FPS (Smooth)</option>
+                <option value="30">30 FPS (Standard)</option>
+            </select>
+        </div>
+        <div class="setting-group">
+            <label>音频增益 (Gain)</label>
+            <input type="range" id="gainSlider" min="0" max="2" step="0.1" value="1.2">
+        </div>
+        <div class="setting-group">
+            <label>BBEE 增强</label>
+            <select id="bbeToggle">
+                <option value="on">已启用 (Studio Grade)</option>
+                <option value="off">已禁用</option>
+            </select>
+        </div>
+        <div class="setting-group">
+            <label>容器格式</label>
+            <select id="containerSelect">
+                <option value="webm">WebM (Recommended)</option>
+                <option value="mp4">MP4 (Experimental)</option>
+            </select>
+        </div>
+        <div class="setting-group">
+            <label>光标追踪模式</label>
+            <select id="cursorModeSelect">
+                <option value="off" selected>关闭 (原始录制)</option>
+                <option value="on">开启 (录后自动放大)</option>
+            </select>
+        </div>
+        <div class="setting-group">
+            <label>W 键放大</label>
+            <select id="wZoomSelect">
+                <option value="on" selected>开启 (按一下 W 放大一次)</option>
+                <option value="off">关闭</option>
+            </select>
+        </div>
+    </div>
+
+    <div class="status-panel" id="statusPanel">
+        <div class="status-line">
+            <span>系统状态:</span>
+            <span id="sysStatus">等待初始化...</span>
+        </div>
+        <div class="status-line">
+            <span>采集参数:</span>
+            <span id="captureInfo">-</span>
+        </div>
+        <div class="status-line">
+            <span>音频链:</span>
+            <span id="audioInfo">-</span>
+        </div>
+    </div>
+
+    <div class="controls">
+        <button id="startBtn">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20z"/></svg>
+            开始录制并选择位置
+        </button>
+        <button id="stopBtn">
+            <div class="recording-pulse"></div>
+            停止录制并保存
+        </button>
+    </div>
+</div>
+
+<script>
+/**
+ * ProStream Recorder Engine - Electron Edition v4.0
+ *
+ * v3.7:把 2.5/2.6 的画质与帧率能力找回来(3.3 之后被 25Mbps + 60fps 上限削掉了):
+ *   · 码率阶梯恢复为 4K 120Mbps / 2K 80Mbps / 1080p 50Mbps / 720p 30Mbps
+ *   · 取消 60fps 上限,按 UI 选择给到最高 240fps(采集端给多少就编多少)
+ *   · 视频轨设置 contentHint='detail',屏幕文字/细线优先保清晰
+ *
+ * v3.6 起双容器并存:
+ *
+ *  【WebM 链路】(UI 选 WebM)
+ *    一个 MediaRecorder 吃「视频轨 + BBEE/Limiter 处理后的音轨」
+ *      -> video/webm;codecs=vp9,opus (降级 vp8 -> 裸 webm)
+ *      -> 每 1 秒切片 -> IPC -> 主进程 fs 句柄逐块落盘
+ *    · 不走浏览器原生文件 API(file:// 下会压内存,4GiB 必崩)
+ *    · WebM(EBML)体积字段 64 位 -> 没有 4GiB 容器上限
+ *    · 停止后用 ffmpeg -c copy 重封一次,补 Duration/索引
+ *
+ *  【MP4 链路】(UI 选 MP4)
+ *    WebCodecs H.264(annexb) -> IPC -> ffmpeg pipe:0
+ *    音频 -> MediaRecorder(opus) -> IPC -> 同一 ffmpeg 的 pipe:3
+ *    -> -c:v copy -c:a aac -> 单个 MP4(fMP4,可边录边播)
+ *
+ * 保留:原有 UI/音效处理(BBEE+Limiter)/增益/分辨率/帧率/码率策略/屏幕源选择器。
+ */
+
+class ProRecorder {
+    constructor() {
+        this.stream = null;
+        this.audioCtx = null;
+        this.videoEncoder = null;
+        this.processor = null;
+        this.reader = null;
+        this.audioRecorder = null;
+        this.videoTrack = null;
+
+        this.mode = 'webm';         // 'webm' | 'mp4' —— 由 UI 的 containerSelect 决定
+        this.focusCaptureEnabled = false; // 可选:只在 UI 勾选时生效,不动任何录制链路
+        this.zoomMarksEnabled = true;     // 可选:按一下 W 键就记一个放大点
+        this.tracePath = null;
+        this.currentFps = 60;
+        this.sessionId = null;
+        this.paths = null;          // { final }
+        this.writerId = null;       // WebM 链路:主进程文件句柄 id
+        this.bgRenderRunning = false; // 光标追踪后台任务是否在跑
+        this.startTime = 0;
+        this.timerInterval = null;
+
+        this.frameCount = 0;
+        this.encodedBytes = 0;
+        this.audioBytes = 0;
+        this.webmChunks = 0;
+        this.writeErrors = 0;
+        this.lastTs = -1;
+        this.frameIntervalUs = 0;
+        this.keyInterval = 0;
+        this.stopping = false;
+        this.started = false;
+
+        this._writeChain = Promise.resolve();
+        this._audioChain = Promise.resolve();
+        this.pendingWrites = 0;
+
+        this.dom = {
+            startBtn: document.getElementById('startBtn'),
+            stopBtn: document.getElementById('stopBtn'),
+            status: document.getElementById('sysStatus'),
+            captureInfo: document.getElementById('captureInfo'),
+            audioInfo: document.getElementById('audioInfo'),
+            timer: document.getElementById('timer')
+        };
+
+        this.dom.status.innerText = "引擎就绪 (v1.0.0 · 光标追踪v1.0.0 · 最高 240fps)";
+        this.initEvents();
+    }
+
+    initEvents() {
+        this.dom.startBtn.onclick = () => this.start();
+        this.dom.stopBtn.onclick = () => this.stop();
+        window.onbeforeunload = () => this.emergencyCleanup();
+
+        // 光标追踪模式:记住上次的选择。否则每次重开程序都回到"关闭",
+        // 很容易以为已经开了却没生效。只影响这一个下拉框,录制链路照旧。
+        const cursorEl = document.getElementById('cursorModeSelect');
+        if (cursorEl) {
+            try {
+                const saved = localStorage.getItem('prostream.cursorMode');
+                if (saved === 'on' || saved === 'off') cursorEl.value = saved;
+            } catch (e) {}
+            cursorEl.addEventListener('change', () => {
+                try { localStorage.setItem('prostream.cursorMode', cursorEl.value); } catch (e) {}
+            });
+        }
+
+        // W 键放大:同样是旁路开关,记住上次的选择。
+        const wZoomEl = document.getElementById('wZoomSelect');
+        if (wZoomEl) {
+            try {
+                const saved = localStorage.getItem('prostream.wZoom');
+                if (saved === 'on' || saved === 'off') wZoomEl.value = saved;
+            } catch (e) {}
+            wZoomEl.addEventListener('change', () => {
+                try { localStorage.setItem('prostream.wZoom', wZoomEl.value); } catch (e) {}
+            });
+        }
+    }
+
+    diag(msg) {
+        if (window.electronAPI) window.electronAPI.diag(msg);
+    }
+
+    // ---------- 编码器探测(仅 MP4 链路) ----------
+    // 4K60 需要 Level 5.1(avc1.640033),1080p60 用 Level 4.2/4.0 即可。
+    // avc.format 必须是 annexb,否则 ffmpeg 的 -f h264 无法解析 AVCC 格式。
+    async pickEncoderConfig(width, height, fps, bitrate) {
+        const px = width * height;
+        let highLevel = 'avc1.640033';           // High 5.1
+        if (px <= 1920 * 1080 && fps <= 30) highLevel = 'avc1.640028'; // High 4.0
+        else if (px <= 1920 * 1080 && fps <= 60) highLevel = 'avc1.64002A'; // High 4.2
+        else if (px <= 1920 * 1080) highLevel = 'avc1.640032';         // High 5.0
+        else if (px <= 2560 * 1440) highLevel = 'avc1.640032';         // High 5.0
+        // v3.7: 4K 高帧率(120/240)需要 Level 5.2 / 6.0 / 6.2,
+        //   否则 isConfigSupported 全部判否 -> 直接报"没有可用的编码器"。
+        else if (fps > 60) highLevel = 'avc1.640037';                  // High 6.2
+
+        const codecs = [
+            highLevel,
+            'avc1.640037', 'avc1.640035', 'avc1.640034',               // 6.2 / 6.0 / 5.2
+            'avc1.640033', 'avc1.64002A', 'avc1.640028', 'avc1.4D4028', 'avc1.42E01E'
+        ];
+        const hwModes = ['prefer-hardware', 'no-preference'];
+
+        for (const codec of codecs) {
+            for (const hw of hwModes) {
+                const config = {
+                    codec,
+                    width,
+                    height,
+                    bitrate,
+                    framerate: fps,
+                    hardwareAcceleration: hw,
+                    latencyMode: 'realtime',
+                    avc: { format: 'annexb' }
+                };
+                try {
+                    const support = await VideoEncoder.isConfigSupported(config);
+                    if (support && support.supported) {
+                        this.diag(`ENCODER_OK codec=${codec} hw=${hw} ${width}x${height}@${fps} bitrate=${bitrate}`);
+                        return config;
+                    }
+                } catch (e) {
+                    this.diag(`ENCODER_TRY_FAIL codec=${codec} hw=${hw} ${e.message}`);
+                }
+            }
+        }
+        return null;
+    }
+
+    // ---------- WebM MIME 选择(与原脚本一致的降级链) ----------
+    // 注意:codecs 里只能写 vp9 / vp8 这种短名。曾用 vp09.00.10.08 导致
+    // isTypeSupported 判否,一路掉到 VP8 -> 画质与帧率双降(卡顿)。
+    pickWebMMime(hasAudio) {
+        const tail = hasAudio ? ',opus' : '';
+        const candidates = [
+            `video/webm;codecs=vp9${tail}`,
+            `video/webm;codecs="vp9${tail}"`,
+            `video/webm;codecs=vp8${tail}`,
+            `video/webm;codecs="vp8${tail}"`,
+            'video/webm'
+        ];
+        for (const mime of candidates) {
+            try {
+                if (MediaRecorder.isTypeSupported(mime)) return mime;
+            } catch (e) {}
+        }
+        return '';
+    }
+
+    // ---------- 音频处理流水线(保留原脚本 BBEE + Limiter) ----------
+    setupAudioPipeline(stream) {
+        this.audioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+        const source = this.audioCtx.createMediaStreamSource(stream);
+        const destination = this.audioCtx.createMediaStreamDestination();
+
+        const lowShelf = this.audioCtx.createBiquadFilter();
+        lowShelf.type = 'lowshelf';
+        lowShelf.frequency.value = 80;
+        lowShelf.gain.value = 2;
+
+        const midPeak = this.audioCtx.createBiquadFilter();
+        midPeak.type = 'peaking';
+        midPeak.frequency.value = 3000;
+        midPeak.gain.value = 2;
+
+        const highShelf = this.audioCtx.createBiquadFilter();
+        highShelf.type = 'highshelf';
+        highShelf.frequency.value = 5000;
+        highShelf.gain.value = 4;
+
+        const gainNode = this.audioCtx.createGain();
+        gainNode.gain.value = parseFloat(document.getElementById('gainSlider').value);
+
+        const limiter = this.audioCtx.createDynamicsCompressor();
+        limiter.threshold.setValueAtTime(-2, this.audioCtx.currentTime);
+        limiter.knee.setValueAtTime(0, this.audioCtx.currentTime);
+        limiter.ratio.setValueAtTime(20, this.audioCtx.currentTime);
+        limiter.attack.setValueAtTime(0.001, this.audioCtx.currentTime);
+        limiter.release.setValueAtTime(0.1, this.audioCtx.currentTime);
+
+        const isBBEE = document.getElementById('bbeToggle').value === 'on';
+        if (isBBEE) {
+            source.connect(lowShelf).connect(midPeak).connect(highShelf).connect(gainNode);
+        } else {
+            source.connect(gainNode);
+        }
+        gainNode.connect(limiter).connect(destination);
+
+        this.dom.audioInfo.innerHTML = `<span class="tag-green">48kHz</span> ${isBBEE ? '+ BBEE Processed' : 'Direct'} + Limiter Active`;
+        return destination.stream.getAudioTracks()[0];
+    }
+
+    // ---------- 启动 ----------
+    async start() {
+        try {
+            if (!window.electronAPI) throw new Error('Electron 桥接未加载,请在 EXE 中运行');
+            if (this.started) throw new Error('上一次录制尚未结束,请稍候');
+
+            this.resetState();
+
+            // 参数
+            const [w, h] = document.getElementById('resSelect').value.split(',').map(Number);
+            let fps = parseInt(document.getElementById('fpsSelect').value);
+            // v3.7:取消 60fps 上限(2.5/2.6 支持到 240)。这里只在超过 240 时兜底,
+            //   采集端真能给到多少就编多少,给不到就由浏览器自己丢帧。
+            const FPS_MAX = 240;
+            if (!fps || fps < 1) fps = 60;
+            if (fps > FPS_MAX) {
+                this.diag(`FPS_CLAMP requested=${fps} actual=${FPS_MAX}`);
+                fps = FPS_MAX;
+            }
+            this.diag(`FPS_TARGET ${fps}`);
+
+            // 码率阶梯:v3.7 恢复 2.5/2.6 的取值(3.3~3.6 用的 25Mbps 偏低,
+            //   4K 下压缩损伤肉眼可见)。原脚本量级 120~350Mbps。
+            const px = w * h;
+            let bitrate;
+            if (px >= 3840 * 2160 * 0.9) bitrate = 120000000;      // 4K: 120Mbps
+            else if (px >= 2560 * 1440 * 0.9) bitrate = 80000000;   // 2K: 80Mbps
+            else if (px >= 1920 * 1080 * 0.9) bitrate = 50000000;   // 1080p: 50Mbps
+            else bitrate = 30000000;                                // 720p 及以下: 30Mbps
+            this.diag(`BITRATE ${bitrate} for ${w}x${h} fps=${fps}`);
+
+            // 容器:以 UI 为准(默认 WebM,与原脚本一致)
+            const containerEl = document.getElementById('containerSelect');
+            const container = ((containerEl && containerEl.value) || 'webm').toLowerCase();
+            this.mode = container === 'mp4' ? 'mp4' : 'webm';
+            const ext = this.mode === 'mp4' ? 'mp4' : 'webm';
+
+            // WebM 链路不依赖 WebCodecs;MP4 链路必须有
+            if (this.mode === 'mp4' && (typeof VideoEncoder === 'undefined' || typeof MediaStreamTrackProcessor === 'undefined')) {
+                throw new Error('当前运行环境不支持 WebCodecs,请把容器切换为 WebM');
+            }
+            this.diag(`CONTAINER mode=${this.mode} ext=${ext}`);
+
+            // 光标追踪模式:纯旁路选项。关闭时下面所有相关调用都不会发生。
+            const cursorModeEl = document.getElementById('cursorModeSelect');
+            this.focusCaptureEnabled = !!(cursorModeEl && cursorModeEl.value === 'on');
+            if (!this.focusCaptureEnabled) this.tracePath = null;
+            this.diag(`FOCUS_CAPTURE_MODE ${this.focusCaptureEnabled ? 'on' : 'off'}`);
+
+            // W 键放大:独立开关,只管出片时要不要把 KeyW 采样算进运镜点。
+            const wZoomEl = document.getElementById('wZoomSelect');
+            this.zoomMarksEnabled = !(wZoomEl && wZoomEl.value === 'off');
+            this.diag(`FOCUS_ZOOM_MARKS ${this.zoomMarksEnabled ? 'on' : 'off'}`);
+
+            // 选择输出路径
+            const suggested = `AI_16606_${Date.now()}.${ext}`;
+            this.paths = await window.electronAPI.pickOutput(suggested, ext);
+            if (!this.paths) {
+                this.dom.status.innerText = "已取消保存";
+                return;
+            }
+            this.diag(`OUTPUT final=${this.paths.final}`);
+
+            // 光标追踪:只记一份旁路轨迹文件,原视频路径完全不变
+            if (this.focusCaptureEnabled) {
+                this.tracePath = this.paths.final.replace(/\.[^.\\/]+$/, '') + '.camtrace.jsonl';
+                this.diag(`FOCUS_TRACE_PATH ${this.tracePath}`);
+            }
+
+            // 采集
+            this.stream = await navigator.mediaDevices.getDisplayMedia({
+                video: { width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: fps } },
+                audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }
+            });
+
+            const videoTrack = this.stream.getVideoTracks()[0];
+            this.videoTrack = videoTrack;
+            // v3.7:屏幕内容以"细节优先"提示编码器。默认会被当成摄像头画面
+            //   (motion),文字/细线被优先牺牲 -> 录出来的画面偏软。
+            try {
+                videoTrack.contentHint = 'detail';
+                this.diag('CONTENT_HINT detail');
+            } catch (e) {
+                this.diag('CONTENT_HINT_FAIL ' + e.message);
+            }
+            videoTrack.onended = () => {
+                this.diag('VIDEO_TRACK_ENDED');
+                if (!this.stopping) {
+                    this.dom.status.innerText = "屏幕共享已停止,正在安全保存...";
+                    this.stop();
+                }
+            };
+
+            const settings = videoTrack.getSettings();
+            const realW = settings.width || w;
+            const realH = settings.height || h;
+            this.dom.captureInfo.innerHTML = `
+                <span class="${realW < w ? 'tag-orange' : 'tag-green'}">
+                    ${realW}x${realH} @ ${Math.round(settings.frameRate || fps)}fps
+                </span>
+                ${realW < w ? ' (低于预期目标)' : ' (匹配目标)'}
+            `;
+
+            // 音频:先作 BBEE + Limiter 处理,两条链路共用这一条处理后的音轨
+            const audioTracks = this.stream.getAudioTracks();
+            const hasAudio = audioTracks.length > 0;
+            let processedAudioTrack = null;
+            if (hasAudio) {
+                processedAudioTrack = this.setupAudioPipeline(new MediaStream([audioTracks[0]]));
+            } else {
+                this.dom.audioInfo.innerHTML = `<span class="tag-orange">无音频输入</span>`;
+            }
+
+            // 此时用户已经选完屏幕区域,从这里开始记鼠标,时间轴才和视频对齐
+            this.currentFps = fps;
+            if (this.focusCaptureEnabled && this.tracePath) {
+                try {
+                    const t = await window.electronAPI.beginFocusCapture({
+                        tracePath: this.tracePath,
+                        outputPath: this.paths.final,
+                        allowZoomMarks: this.zoomMarksEnabled
+                    });
+                    this.diag('FOCUS_CAPTURE_BEGIN ' + JSON.stringify(t));
+                    // 等采集器真的开始采样再开录:PowerShell 冷启动 + C# 编译要几秒,
+                    //   这段要是算在视频头里,开头几下点击就没有轨迹,永远放大不到。
+                    this.dom.status.innerHTML = '<span class="tag-orange">正在启动鼠标采集器…</span>';
+                    const ready = await window.electronAPI.awaitFocusCaptureReady();
+                    this.diag('FOCUS_CAPTURE_READY ' + JSON.stringify(ready));
+                } catch (e) {
+                    this.diag('FOCUS_CAPTURE_BEGIN_ERR ' + e.message);
+                }
+            }
+
+            if (this.mode === 'webm') {
+                await this.startWebM(videoTrack, processedAudioTrack, fps, bitrate);
+            } else {
+                await this.startMP4(videoTrack, processedAudioTrack, fps, bitrate);
+            }
+
+            this.started = true;
+            this.stopping = false;
+            this.startTime = Date.now();
+            // 录制真正开始后立刻记录视频起点的墙钟时间：导出时用它把轨迹时间轴
+            // 平移到视频时间轴（WebM / MP4 共用同一时机）。
+            if (this.focusCaptureEnabled && this.paths && this.paths.final) {
+                try {
+                    await window.electronAPI.anchorFocusClock({
+                        outputPath: this.paths.final,
+                        anchorUnixMs: Date.now()
+                    });
+                } catch (e) {
+                    this.diag('FOCUS_ANCHOR_ERR ' + e.message);
+                }
+            }
+            this.updateTimer();
+            this.dom.startBtn.disabled = true;
+            this.dom.stopBtn.style.display = 'flex';
+
+        } catch (err) {
+            console.error(err);
+            this.diag('START_ERROR ' + err.message);
+            await this.cleanup(false);
+            this.dom.status.innerHTML = `<span style="color:var(--danger)">错误: ${err.message}</span>`;
+        }
+    }
+
+    // ============ WebM 链路:一个 MediaRecorder -> 主进程逐块落盘 ============
+    async startWebM(videoTrack, audioTrack, fps, bitrate) {
+        const stream = audioTrack ? new MediaStream([videoTrack, audioTrack]) : new MediaStream([videoTrack]);
+        const mime = this.pickWebMMime(!!audioTrack);
+        if (!mime) throw new Error('当前环境不支持 WebM 录制');
+
+        this.writerId = await window.electronAPI.openWriter(this.paths.final);
+        if (!this.writerId) throw new Error('无法创建输出文件(可能被占用或无权限)');
+        // v2.1:闭包里固定用这个局部 id。stop() 会把 this.writerId 置空,
+        // 而 MediaRecorder 在 stop 之后还会再吐尾部切片,
+        // 那时若读 this.writerId 就是 null,写进去必然 WRITER_NOT_FOUND。
+        const writerId = this.writerId;
+
+        const options = { videoBitsPerSecond: bitrate, audioBitsPerSecond: 192000 };
+        options.mimeType = mime;
+
+        this.audioRecorder = new MediaRecorder(stream, options);
+        this._audioChain = Promise.resolve();
+
+        this.audioRecorder.ondataavailable = (e) => {
+            const blob = e.data;
+            if (!blob || blob.size <= 0) return;
+            const size = blob.size;
+            this.pendingWrites++;
+            if (this.pendingWrites === 30 || this.pendingWrites % 300 === 0) {
+                this.diag(`WRITE_BACKLOG pending=${this.pendingWrites} (落盘落后)`);
+            }
+            this._audioChain = this._audioChain
+                .then(async () => {
+                    // 单片不超过 8 MiB 时直接写;更大则切块,保证渲染端瞬时占用恒定
+                    const CHUNK = 8 * 1024 * 1024;
+                    if (size <= CHUNK) {
+                        const ab = await blob.arrayBuffer();
+                        const r = await window.electronAPI.writeFileChunk(writerId, ab);
+                        if (!r || !r.ok) throw new Error('落盘失败: ' + (r && r.error));
+                    } else {
+                        for (let off = 0; off < size; off += CHUNK) {
+                            const part = blob.slice(off, Math.min(off + CHUNK, size));
+                            const ab = await part.arrayBuffer();
+                            const r = await window.electronAPI.writeFileChunk(writerId, ab);
+                            if (!r || !r.ok) throw new Error('落盘失败: ' + (r && r.error));
+                        }
+                    }
+                    this.webmChunks++;
+                    this.encodedBytes += size;
+                    if (this.webmChunks <= 3 || this.webmChunks % 30 === 0) {
+                        const mem = performance && performance.memory
+                            ? ` heap=${Math.round(performance.memory.usedJSHeapSize / 1048576)}MB`
+                            : '';
+                        this.diag(`WEBM_CHUNK n=${this.webmChunks} bytes=${this.encodedBytes}${mem}`);
+                    }
+                })
+                .catch((err) => {
+                    // v2.1:收尾已经开始(点停止 / 关窗口)时,主进程早已回收句柄,
+                    // 尾部那几片写不进去属于正常收尾,不是落盘失败 ——
+                    // 不刷红字、也不再触发一次 stop(否则会递归收尾、把界面卡在错误上)。
+                    if (this.stopping || /WRITER_NOT_FOUND/.test(err.message || '')) {
+                        this.diag('WEBM_WRITE_IGNORED ' + err.message);
+                        return;
+                    }
+                    this.writeErrors++;
+                    this.diag('WEBM_WRITE_ERROR ' + err.message);
+                    this.dom.status.innerHTML = `<span style="color:var(--danger)">落盘失败: ${err.message} · 正在保存</span>`;
+                    setTimeout(() => { this.stop(); }, 0);
+                })
+                .finally(() => { this.pendingWrites--; });
+        };
+
+        this.audioRecorder.onerror = (e) => {
+            this.diag('RECORDER_ERROR ' + (e && e.error ? e.error.name + ':' + e.error.message : e));
+            this.dom.status.innerHTML = `<span style="color:var(--danger)">录制器错误,正在保存</span>`;
+            setTimeout(() => { this.stop(); }, 0);
+        };
+
+        // 1 秒切片:内存恒定;WebM 的簇本身按关键帧组织,1 秒粒度对拖动也够用
+        this.audioRecorder.start(1000);
+        const vt = videoTrack.getSettings();
+        this.diag(`REC_START mode=webm mime=${mime} ${vt.width}x${vt.height}@${fps} bitrate=${bitrate} out=${this.paths.final}`);
+        const label = mime.includes('vp9') ? 'VP9' : (mime.includes('vp8') ? 'VP8' : 'WebM');
+        this.dom.status.innerText = `正在录制 · ${label} → 单文件直写...`;
+    }
+
+    // ============ MP4 链路:WebCodecs H.264 + ffmpeg 双管道封装 ============
+    async startMP4(videoTrack, audioTrack, fps, bitrate) {
+        const settings = videoTrack.getSettings();
+        const realW = settings.width || 1920;
+        const realH = settings.height || 1080;
+
+        // v3.7:4K240 的 H.264 多数 GPU 编不动。若按目标帧率探测全部失败,
+        //   退回 60fps 再试一次(采集仍是原帧率,只是编码按 60 出帧),
+        //   避免整条链路直接报"没有可用的编码器"。
+        let config = await this.pickEncoderConfig(realW, realH, fps, bitrate);
+        if (!config && fps > 60) {
+            this.diag(`MP4_FPS_FALLBACK requested=${fps} -> 60 (该分辨率下 H.264 编不动高帧率)`);
+            config = await this.pickEncoderConfig(realW, realH, 60, bitrate);
+        }
+        if (!config) throw new Error('没有可用的 H.264 硬件/软件编码器');
+        const encodeFps = config.framerate || fps;
+
+        // 启动 ffmpeg 会话(视频 pipe:0 + 音频 pipe:3 -> 同一个 MP4)
+        this.sessionId = 'sess_' + Date.now();
+        const started = await window.electronAPI.startVideo(this.sessionId, this.paths.final, fps, !!audioTrack);
+        if (!started || !started.ok) throw new Error('ffmpeg 启动失败: ' + (started && started.error));
+
+        // 启动 VideoEncoder
+        this.videoEncoder = new VideoEncoder({
+            output: (chunk) => this.onEncodedChunk(chunk),
+            error: (e) => {
+                this.diag('ENCODER_ERROR ' + (e && e.message ? e.message : e));
+                this.dom.status.innerHTML = `<span style="color:var(--danger)">编码器错误: ${e.message} · 正在保存</span>`;
+                this.stop();
+            }
+        });
+        this.videoEncoder.configure(config);
+
+        // 音频:处理后的音轨转 opus,实时灌进同一个 ffmpeg 的第二根管道
+        if (audioTrack) {
+            await this.startAudioRecording(audioTrack);
+        }
+
+        // 读帧(按编码器实际接受的帧率节流,避免喂进去的帧全被丢弃)
+        this.frameIntervalUs = 1e6 / encodeFps;
+        this.keyInterval = Math.max(1, Math.round(encodeFps * 2));
+        this.processor = new MediaStreamTrackProcessor({ track: videoTrack });
+        this.reader = this.processor.readable.getReader();
+
+        this.dom.status.innerText = `正在录制 · H.264 + AAC → ffmpeg 单文件直写(音画同轨)...`;
+        this.readLoop();
+        this.diag(`REC_START mode=mp4 session=${this.sessionId} ${realW}x${realH}@req${fps}/enc${encodeFps} codec=${config.codec} bitrate=${bitrate}`);
+    }
+
+    resetState() {
+        this.frameCount = 0;
+        this.encodedBytes = 0;
+        this.audioBytes = 0;
+        this.webmChunks = 0;
+        this.writeErrors = 0;
+        this.droppedFrames = 0;
+        this.lastTs = -1;
+        this.stopping = false;
+        this.started = false;
+        this.pendingWrites = 0;
+        this._writeChain = Promise.resolve();
+        this._audioChain = Promise.resolve();
+        this.sessionId = null;
+        this.writerId = null;
+        this.reader = null;
+        this.processor = null;
+        this.videoEncoder = null;
+        this.audioRecorder = null;
+    }
+
+    // ---------- 帧循环(MP4 链路) ----------
+    async readLoop() {
+        try {
+            while (!this.stopping) {
+                const { value: frame, done } = await this.reader.read();
+                if (done) break;
+                if (!frame) continue;
+
+                // 帧率节流:按目标 fps 采样,避免高刷屏(120/240Hz)撑爆编码器
+                const shouldEncode = this.lastTs < 0 || (frame.timestamp - this.lastTs) >= this.frameIntervalUs * 0.85;
+                if (shouldEncode) {
+                    // 编码器严重积压时丢帧保实时,否则延迟会越滚越大(内存也可能上涨)
+                    if (this.videoEncoder && this.videoEncoder.encodeQueueSize > 12) {
+                        this.droppedFrames = (this.droppedFrames || 0) + 1;
+                        if (this.droppedFrames % 120 === 1) this.diag('FRAME_DROP count=' + this.droppedFrames + ' queue=' + this.videoEncoder.encodeQueueSize);
+                        frame.close();
+                        continue;
+                    }
+                    const keyFrame = (this.frameCount % this.keyInterval) === 0;
+                    try {
+                        this.videoEncoder.encode(frame, { keyFrame });
+                        this.frameCount++;
+                        this.lastTs = frame.timestamp;
+                    } catch (e) {
+                        this.diag('ENCODE_THROW ' + e.message);
+                    }
+                }
+                frame.close();
+
+                // 编码器积压时让出,避免 CPU 被读帧循环占满
+                if (this.videoEncoder && this.videoEncoder.encodeQueueSize > 8) {
+                    await new Promise(r => setTimeout(r, 2));
+                }
+            }
+        } catch (e) {
+            if (!this.stopping) {
+                this.diag('READ_LOOP_ERROR ' + (e && e.message ? e.message : e));
+                this.dom.status.innerHTML = `<span style="color:var(--danger)">采集中断: ${e.message} · 正在保存</span>`;
+                this.stop();
+            }
+        }
+    }
+
+    // ---------- 编码输出 -> IPC -> ffmpeg ----------
+    onEncodedChunk(chunk) {
+        const size = chunk.byteLength;
+        const buf = new ArrayBuffer(size);
+        chunk.copyTo(buf);
+
+        this.pendingWrites++;
+        if (this.pendingWrites === 60 || this.pendingWrites % 300 === 0) {
+            this.diag(`WRITE_BACKLOG pending=${this.pendingWrites} (ffmpeg 写入落后)`);
+        }
+
+        const run = async () => {
+            const r = await window.electronAPI.writeVideoChunk(this.sessionId, buf);
+            if (!r || !r.ok) throw new Error('ffmpeg 写入失败: ' + (r && r.error));
+            this.encodedBytes += size;
+            if (this.frameCount <= 3 || (this.frameCount % 600) === 0) {
+                this.diag(`FRAME_OK frames=${this.frameCount} encoded=${this.encodedBytes} pending=${this.pendingWrites}`);
+            }
+        };
+
+        this._writeChain = this._writeChain
+            .then(run)
+            .catch((err) => {
+                this.writeErrors++;
+                this.diag('WRITE_ERROR ' + err.message);
+                this.dom.status.innerHTML = `<span style="color:var(--danger)">写入失败: ${err.message} · 正在保存</span>`;
+                // 不能在这里直接 await stop():当前就在写链内部,stop() 会等 _writeChain 排空 -> 自锁。
+                // 交给下一轮事件循环,让本条链先结束。
+                setTimeout(() => { this.stop(); }, 0);
+            })
+            .finally(() => { this.pendingWrites--; });
+    }
+
+    // ---------- 音频(仅 MP4 链路):处理后实时灌进同一个 ffmpeg(pipe:3) ----------
+    async startAudioRecording(track) {
+        const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+            ? 'audio/webm;codecs=opus'
+            : 'audio/webm';
+        this.audioRecorder = new MediaRecorder(new MediaStream([track]), {
+            mimeType: mime,
+            audioBitsPerSecond: 192000
+        });
+
+        this._audioChain = Promise.resolve();
+        this.audioRecorder.ondataavailable = (e) => {
+            const blob = e.data;
+            if (!blob || blob.size <= 0) return;
+            const size = blob.size;
+            this._audioChain = this._audioChain.then(async () => {
+                const ab = await blob.arrayBuffer();
+                const r = await window.electronAPI.writeAudioChunk(this.sessionId, ab);
+                if (!r || !r.ok) throw new Error((r && r.error) || 'AUDIO_PIPE_WRITE_FAIL');
+                this.audioBytes += size;
+            }).catch((err) => {
+                this.diag('AUDIO_WRITE_ERROR ' + err.message);
+            });
+        };
+        // 200ms 切片:ffmpeg 探测第二路输入更快,音画起点偏差更小
+        this.audioRecorder.start(200);
+        this.diag('AUDIO_START mime=' + mime + ' target=pipe:3');
+    }
+
+    updateTimer() {
+        this.timerInterval = setInterval(() => {
+            const diff = Date.now() - this.startTime;
+            const h = Math.floor(diff / 3600000).toString().padStart(2, '0');
+            const m = Math.floor((diff % 3600000) / 60000).toString().padStart(2, '0');
+            const s = Math.floor((diff % 60000) / 1000).toString().padStart(2, '0');
+            this.dom.timer.innerText = `${h}:${m}:${s}`;
+            // 每 5 秒报一次进度:MP4 链路看真实采集帧率,WebM 链路看切片数
+            this._tickCount = (this._tickCount || 0) + 1;
+            if (this._tickCount % 5 === 0 && diff > 2000) {
+                if (this.mode === 'mp4') {
+                    const avg = (this.frameCount / (diff / 1000)).toFixed(1);
+                    this.diag(`FPS_ACTUAL avg=${avg} frames=${this.frameCount} dropped=${this.droppedFrames || 0}`);
+                } else {
+                    this.diag(`WEBM_PROGRESS chunks=${this.webmChunks} bytes=${this.encodedBytes} pending=${this.pendingWrites}`);
+                }
+            }
+        }, 1000);
+    }
+
+    // 把光标追踪要用的上下文先抓一份。
+    // cleanup() 之后 this.* 会被重置,后台任务必须用这份快照。
+    snapshotFocusCtx() {
+        return {
+            enabled: !!this.focusCaptureEnabled,
+            tracePath: this.tracePath,
+            zoomMarks: this.zoomMarksEnabled !== false,
+            fps: this.currentFps
+        };
+    }
+
+    // 后台生成光标追踪版。
+    // 关键点:不 await。原片列在界面上、按钮立刻可用,用户想接着录就接着录;
+    // 出片完成后再回来把状态文字改成成品路径(如果用户已经开了新录制,就不动它)。
+    runFocusRenderInBackground(finalPath, ctx) {
+        if (!ctx || !ctx.enabled || !ctx.tracePath || !finalPath) return;
+        this.bgRenderRunning = true;
+        this.diag('FOCUS_RENDER_BG_START ' + finalPath);
+        if (!this.started) {
+            this.dom.status.innerHTML =
+                `<span class="tag-green">原片已保存: ${finalPath}</span> · 正在后台生成光标追踪版(可继续录制)`;
+        }
+        window.electronAPI.renderFocusFilm({
+            outputPath: finalPath,
+            tracePath: ctx.tracePath,
+            encoderFps: ctx.fps,
+            allowZoomMarks: ctx.zoomMarks
+        }).then((r) => {
+            this.diag('FOCUS_RENDER_RESULT ' + JSON.stringify(r));
+            if (this.started) return;   // 用户已经在录新的,别抢状态栏
+            if (r && r.ok && r.output) {
+                this.dom.status.innerHTML = `<span class="tag-green">已保存: ${r.output}</span> · 光标追踪版`;
+            } else {
+                this.dom.status.innerHTML =
+                    `<span class="tag-orange">光标追踪封装失败，已保留原始文件: ${finalPath}</span>`;
+            }
+        }).catch((e) => {
+            this.diag('FOCUS_RENDER_ERR ' + (e && e.message ? e.message : e));
+            if (this.started) return;
+            this.dom.status.innerHTML =
+                `<span class="tag-orange">光标追踪封装失败，已保留原始文件: ${finalPath}</span>`;
+        }).finally(() => {
+            this.bgRenderRunning = false;
+            this.diag('FOCUS_RENDER_BG_END');
+        });
+    }
+
+    // ---------- 停止 ----------
+    async stop() {
+        if (this.stopping) return;
+        this.stopping = true;
+
+        // 先停旁路鼠标采集,录制链路本身一点没动
+        if (this.focusCaptureEnabled) {
+            try { await window.electronAPI.stopFocusCapture(); }
+            catch (e) { this.diag('FOCUS_CAPTURE_STOP_ERR ' + e.message); }
+        }
+
+        // v2.1.1: never let a收尾 exception escape -- an unhandled rejection
+        // here used to leave the UI stuck with no log line at all.
+        try {
+            if (this.mode === 'webm') {
+                await this.stopWebM();
+            } else {
+                await this.stopMP4();
+            }
+        } catch (e) {
+            this.diag('STOP_FATAL ' + (e && e.message ? e.message : e));
+            try { await this.cleanup(true); } catch (e2) {}
+        }
+    }
+
+    async stopWebM() {
+        this.dom.status.innerText = "正在收尾:等待最后一片落盘...";
+        let finalPath = null;
+        try {
+            // 1. 停止录制器(会先吐出最后一片,再触发 stop)
+            if (this.audioRecorder && this.audioRecorder.state !== 'inactive') {
+                await new Promise((resolve) => {
+                    let settled = false;
+                    const done = () => { if (!settled) { settled = true; resolve(); } };
+                    this.audioRecorder.onstop = done;
+                    try { this.audioRecorder.stop(); } catch (e) { done(); }
+                    // 兜底:即便 onstop 丢了,也必须继续往下走,不能把文件丢在 N/A 状态
+                    setTimeout(done, 8000);
+                });
+            }
+
+            // 2. 等写链排空(最后一片必须落盘,否则尾部丢失)
+            try { await this._audioChain; } catch (e) {}
+            try { await new Promise(r => setTimeout(r, 150)); } catch (e) {}
+
+            // 3. 关文件。v3.8:close-writer 内部已完成 fsync + 重封补索引,
+            //    这里不再单独调 remux(避免对同一份文件重复复写两遍)。
+            if (this.writerId) {
+                this.dom.status.innerText = "正在封口并补写索引(不重新编码)...";
+                const fin = await window.electronAPI.closeWriter(this.writerId);
+                this.diag('WEBM_CLOSE ' + JSON.stringify(fin));
+                if (fin && fin.path) finalPath = fin.path;
+                this.writerId = null;
+
+                // 补救:主进程收尾没成功(磁盘不足/超时/过大),再尝试一次显式 remux
+                const rm = fin && fin.remux;
+                if (finalPath && (!rm || (!rm.ok && !rm.skipped))) {
+                    this.diag('WEBM_REMUX_RETRY ' + JSON.stringify(rm || {}));
+                    try {
+                        const r2 = await window.electronAPI.remuxWebM(finalPath);
+                        this.diag('WEBM_REMUX ' + JSON.stringify(r2 || {}));
+                    } catch (e) {
+                        this.diag('WEBM_REMUX_ERROR ' + e.message);
+                    }
+                }
+            }
+
+            if (finalPath) {
+                this.dom.status.innerHTML = `<span class="tag-green">已保存: ${finalPath}</span>`;
+                this.diag(`SAVED ${finalPath} mode=webm chunks=${this.webmChunks} bytes=${this.encodedBytes} errors=${this.writeErrors}`);
+            } else {
+                this.dom.status.innerText = "录制已结束,但未能确认输出文件";
+            }
+        } catch (e) {
+            this.diag('STOP_WEBM_ERROR ' + (e && e.message ? e.message : e));
+            this.dom.status.innerHTML = `<span style="color:var(--danger)">收尾异常: ${e.message}</span>`;
+        } finally {
+            // v2.1:先把界面放开(按钮立即可点),光标追踪那种几十秒的活扔后台。
+            // 以前是 await 完光标追踪才 cleanup,期间按钮禁用 + stopping=true,
+            // 用户再点停止完全没反应,只能干等。
+            const ctx = this.snapshotFocusCtx();
+            try { await this.cleanup(true); } catch (e) { this.diag('CLEANUP_ERR ' + (e && e.message ? e.message : e)); }
+            if (finalPath) {
+                try { this.runFocusRenderInBackground(finalPath, ctx); }
+                catch (e) { this.diag('FOCUS_RENDER_START_ERR ' + (e && e.message ? e.message : e)); }
+            }
+        }
+    }
+
+    async stopMP4() {
+        this.dom.status.innerText = "正在收尾:flush 编码器 → 封口 MP4...";
+        // v2.1.1 FIX: must be declared BEFORE try.
+        // It used to sit inside the try block, so the finally block below hit a
+        // ReferenceError (let is block-scoped) right after cleanup(), and
+        // runFocusRenderInBackground() was never called -- MP4 recordings
+        // finished with no focus-rendered version at all. The error was also
+        // swallowed as an unhandled rejection, so nothing showed up in the log.
+        let finalPath = null;
+        try {
+            // 1. 停止读帧
+            if (this.reader) {
+                try { await this.reader.cancel(); } catch (e) {}
+                this.reader = null;
+            }
+            if (this.videoTrack) {
+                try { this.videoTrack.onended = null; } catch (e) {}
+            }
+
+            // 2. flush 编码器,把所有帧交给 ffmpeg
+            if (this.videoEncoder && this.videoEncoder.state === 'configured') {
+                try { await this.videoEncoder.flush(); } catch (e) { this.diag('ENCODER_FLUSH_ERR ' + e.message); }
+            }
+
+            // 3. 等 IPC 写链排空
+            try { await this._writeChain; } catch (e) {}
+
+            // 4. 停止音频,等最后一个切片写进管道
+            if (this.audioRecorder && this.audioRecorder.state !== 'inactive') {
+                await new Promise((resolve) => {
+                    const done = () => resolve();
+                    this.audioRecorder.onstop = done;
+                    try { this.audioRecorder.stop(); } catch (e) { done(); }
+                    setTimeout(done, 3000);
+                });
+            }
+            try { await this._audioChain; } catch (e) {}
+
+            // 5. 关管道 -> ffmpeg 收尾封口。音视频本就在同一个文件里,无需再合并
+            if (this.sessionId) {
+                const fin = await window.electronAPI.finishVideo(this.sessionId);
+                this.diag('VIDEO_FINISH ' + JSON.stringify(fin));
+                if (fin && fin.path) finalPath = fin.path;
+                this.sessionId = null;
+            }
+
+            // 6. UI
+            if (finalPath) {
+                const note = this.audioBytes > 0 ? ' · 含音轨' : ' · 无音轨';
+                this.dom.status.innerHTML = `<span class="tag-green">已保存: ${finalPath}</span>${note}`;
+                this.diag(`SAVED ${finalPath} mode=mp4 frames=${this.frameCount} video=${this.encodedBytes} audio=${this.audioBytes} errors=${this.writeErrors}`);
+            } else {
+                this.dom.status.innerText = "录制已结束,但未能确认输出文件";
+            }
+        } catch (e) {
+            this.diag('STOP_ERROR ' + (e && e.message ? e.message : e));
+            this.dom.status.innerHTML = `<span style="color:var(--danger)">收尾异常: ${e.message}</span>`;
+        } finally {
+            // v2.1:界面先放开,光标追踪后台跑(同 stopWebM)
+            const ctx = this.snapshotFocusCtx();
+            try { await this.cleanup(true); } catch (e) { this.diag('CLEANUP_ERR ' + (e && e.message ? e.message : e)); }
+            if (finalPath) {
+                try { this.runFocusRenderInBackground(finalPath, ctx); }
+                catch (e) { this.diag('FOCUS_RENDER_START_ERR ' + (e && e.message ? e.message : e)); }
+            }
+        }
+    }
+
+    async cleanup(keepStatus) {
+        clearInterval(this.timerInterval);
+        this.timerInterval = null;
+
+        // 异常路径兜底:正常 stop() 已停过,这里重复调用是幂等的
+        if (this.focusCaptureEnabled) {
+            try { await window.electronAPI.stopFocusCapture(); } catch (e) {}
+        }
+
+        // 若还有未收尾的会话(启动失败/异常路径),这里兜底关闭,避免僵尸进程/句柄泄漏
+        if (this.sessionId) {
+            try { await window.electronAPI.finishVideo(this.sessionId); } catch (e) {}
+            this.sessionId = null;
+        }
+        if (this.writerId) {
+            try { await window.electronAPI.closeWriter(this.writerId); } catch (e) {}
+            this.writerId = null;
+        }
+
+        if (this.stream) {
+            this.stream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+            this.stream = null;
+        }
+        if (this.audioCtx) {
+            try { await this.audioCtx.close(); } catch (e) {}
+            this.audioCtx = null;
+        }
+        if (this.videoEncoder) {
+            try { if (this.videoEncoder.state !== 'closed') this.videoEncoder.close(); } catch (e) {}
+            this.videoEncoder = null;
+        }
+        this.processor = null;
+        this.reader = null;
+        this.videoTrack = null;
+        this.audioRecorder = null;
+
+        this.started = false;
+        this.stopping = false;
+        this.dom.startBtn.disabled = false;
+        this.dom.stopBtn.style.display = 'none';
+        if (!keepStatus) {
+            // start() 的 catch 已写状态,这里不覆盖
+        }
+    }
+
+    emergencyCleanup() {
+        clearInterval(this.timerInterval);
+        if (this.videoEncoder && this.videoEncoder.state === 'configured') {
+            try { this.videoEncoder.flush(); } catch (e) {}
+        }
+        if (this.sessionId) {
+            try { window.electronAPI.finishVideo(this.sessionId); } catch (e) {}
+        }
+        if (this.writerId) {
+            try { window.electronAPI.closeWriter(this.writerId); } catch (e) {}
+        }
+        if (this.stream) {
+            this.stream.getTracks().forEach(t => { try { t.stop(); } catch (e) {} });
+            this.stream = null;
+        }
+    }
+}
+
+const app = new ProRecorder();
+</script>
+
+<script>
+/* =====================================================================
+   顶部字幕显示引擎（v4.1 新增）
+   ---------------------------------------------------------------------
+   渲染逻辑移植自「AI_16606」项目的字幕引擎：
+     · 逐字随机彩色（HSL 随机色相 / 80% 饱和 / 70% 亮度）
+     · 霓虹发光（text-shadow 跟随 currentColor）
+     · 呼吸脉动（4s ease-in-out 缩放 + 透明度起伏）
+     · 单排 / 双排自动排版（canvas 量真实字宽，绝不贴边被切）
+   纯前端 DOM 渲染：不读取音频/视频，不碰 MediaStream / MediaRecorder /
+   WebCodecs / ffmpeg —— 录制与封装链路一行代码未改。
+   对外接口：window.PSSubtitle
+     .setLines([...])  替换字幕文案     .setText('单句')  临时只显示一句
+     .pause() .resume() .show() .hide() .next() .prev()
+   ===================================================================== */
+(function () {
+    'use strict';
+
+    var container = document.getElementById('subtitle-container');
+    if (!container) return;
+
+    var FONT_STACK = '"Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", Arial, sans-serif';
+    var MAX_FONT = 72;        /* 顶部大字上限（对齐参考图量级，长句自动拆两排） */
+    var MIN_FONT = 18;
+    var PAD_X = 68;           /* 左右 padding 34*2 */
+    /* 每句停留时长按字数自适应：长句给足阅读时间，短句不拖沓 */
+    var BASE_MS = 1500;
+    var PER_CHAR_MS = 75;
+    var MIN_HOLD_MS = 1800;
+    var MAX_HOLD_MS = 6500;
+
+    function holdMs(text) {
+        var n = text ? text.length : 10;
+        return Math.max(MIN_HOLD_MS, Math.min(MAX_HOLD_MS, BASE_MS + n * PER_CHAR_MS));
+    }
+    var RECOLOR_MS = 800;     /* 换色节奏 */
+
+    /* 默认字幕文案：开源宣言全文（按标点切成 76 句，顺序循环） */
+    var DEFAULT_LINES = [
+        "开源宣言", "开源宣言", "开源宣言",
+        "IP：云南昭通", "IP：Gitee：ZCQ_12088016606", "重要的事情说三遍",
+        "一、我们相信", "我们相信，知识应当自由流动", "我们相信，一行代码的价值不在于它被锁在谁的服务器里",
+        "而在于它被多少人使用、修改、传播", "并在这一过程中变得更好", "我们相信，软件不仅是工具，更是人类协作的结晶",
+        "当我们将自己的作品开放给世界", "世界便会以千万种我们未曾设想的方式将它完善", "我们站在巨人的肩膀上",
+        "那些将 Unix、Linux、Apache、Python、Git 无私分享出来的人", "今天，我们选择成为后来者的肩膀", "二、我们承诺",
+        "开放，我们的源代码对所有人可见", "我们不隐藏、不设限、不制造人为的壁垒", "任何人都有权阅读、学习、审查我们的工作",
+        "自由，我们采用符合开源定义的许可证", "保障使用者运行、复制、分发、研究、修改和改进软件的自由", "协作，我们欢迎来自任何背景、任何地域、任何身份的贡献者",
+        "我们以代码的质量、逻辑和善意来评判贡献", "而非以头衔、国籍、性别或资历", "透明，我们的决策过程公开可查",
+        "重要的讨论发生在邮件列表、论坛和公开的议题追踪系统中", "我们不搞密室决策", "尊重，我们以善意对待每一位参与者",
+        "技术争论可以有锋芒，但人身攻击没有立足之地", "我们建设包容的社区，让新手敢于提问", "让不同意见敢于表达",
+        "三、我们拒绝", "我们拒绝将开源作为营销噱头，只在需要时才打开大门", "我们拒绝“开放核心”式的伪开源，以自由之名行锁定之实",
+        "我们拒绝将社区贡献者的劳动视为理所当然", "拒绝在攫取开源价值后转身筑起高墙", "我们拒绝以开源之名行剥削之实",
+        "拒绝无视维护者的倦怠与困境", "我们拒绝任何形式的歧视、骚扰和排外行为", "四、我们行动",
+        "开源不是一句口号，而是日复一日的实践", "我们写代码，也写文档", "我们提问题，也回答问题",
+        "我们提交补丁，也审查补丁", "我们修复缺陷，也承认错误", "我们教别人，也从别人身上学习",
+        "我们维护项目，也维护社区", "我们深知，开源不是免费的劳动力", "而是一种可持续的协作方式",
+        "我们尊重维护者的时间与精力", "支持通过赞助、基金会、商业服务等多种方式让开源工作得以持续", "五、我们展望",
+        "一个开放的互联网，建立在开放的技术之上", "一个公平的数字世界，不是由少数人垄断代码和算法", "而是由无数协作的网络共同编织",
+        "每一个人，无论身处何地、使用何种语言、拥有何种背景", "都能平等地获取工具、学习和创造", "我们相信，开源不仅是开发模式，更是一种社会理想",
+        "在透明中建立信任，在协作中创造价值，在共享中实现共赢", "六、签署", "这份宣言不属于任何一家公司、任何一个基金会、任何一个个人",
+        "它属于每一个选择 open source 而非 open secret 的人", "属于每一个在深夜提交补丁的人", "属于每一个在 issue 里耐心解释的人",
+        "属于每一个把别人的轮子拿过来", "又造出更好的轮子递出去的人", "我们正在建造一个所有人都能站上去的平台",
+        "欢迎加入", "“Given enough eyeballs, all bugs are shallow.”", "——Eric S. Raymond, 《大教堂与集市》",
+        "“Talk is cheap. Show me the code.”", "——Linus Torvalds", "开源，是技术人的浪漫，也是技术人的责任",
+        "AI_16606+ZCQ_12088016606"
+    ];
+
+    var lines = DEFAULT_LINES.slice();
+    var index = 0;
+    var switchTimer = null;
+    var colorTimer = null;
+    var paused = false;
+    var singleShot = false;
+
+    var measureCtx = document.createElement('canvas').getContext('2d');
+
+    function measure(text, fs) {
+        measureCtx.font = '700 ' + fs + 'px ' + FONT_STACK;
+        /* 每个字左右各 1px margin，与原实现一致 */
+        return measureCtx.measureText(text).width + text.length * 2;
+    }
+
+    /* 容器可用宽度（边框盒 - 左右 padding） */
+    function availWidth() {
+        var boxMax = Math.min(window.innerWidth - 80, 1400);
+        return Math.max(160, boxMax - PAD_X);
+    }
+
+    /* 顶部可用高度（= 卡片上沿 - 字幕 top - 间距），用于限制字号，绝不压住下方卡片 */
+    function topSpace() {
+        var card = document.querySelector('.app-container');
+        var cardTop = card ? card.getBoundingClientRect().top : window.innerHeight * 0.32;
+        return Math.max(56, cardTop - 30 - 14);
+    }
+
+    /* 按可用高度反推字号上限（扣掉字幕自身的上下 padding 28px） */
+    function fontCeiling(lineCount) {
+        var rows = lineCount > 1 ? 2 : 1;
+        var fs = Math.floor((topSpace() - 28) / (rows * (lineCount > 1 ? 1.18 : 1.24)));
+        return Math.max(MIN_FONT, Math.min(MAX_FONT, fs));
+    }
+
+    /* 在空格处切两排；中文无空格则从中间硬切。要求两排都塞得下且尽量等宽 */
+    function splitTwoLines(text, avail, fs) {
+        if (text.length < 4) return null;
+        var mid = text.length / 2;
+        var cuts = [];
+        for (var i = 1; i < text.length - 1; i++) {
+            if (text.charAt(i) === ' ') cuts.push(i);
+        }
+        if (!cuts.length) cuts.push(Math.round(mid));
+
+        var best = null, bestScore = Infinity;
+        for (var c = 0; c < cuts.length; c++) {
+            var i2 = cuts[c];
+            var a = text.slice(0, i2).replace(/\s+$/, '');
+            var b = text.slice(i2).replace(/^\s+/, '');
+            if (!a || !b) continue;
+            var wa = measure(a, fs);
+            var wb = measure(b, fs);
+            if (wa > avail - 1 || wb > avail - 1) continue;
+            var score = Math.max(wa, wb) + Math.abs(i2 - mid) * 0.05;
+            if (score < bestScore) { bestScore = score; best = [a, b]; }
+        }
+        return best;
+    }
+
+    /* 排版决策：{ fs, rows } —— rows 为 null 表示单排 */
+    function layoutSubtitle(text) {
+        var avail = availWidth();
+        var cap1 = fontCeiling(1);
+        var cap2 = fontCeiling(2);
+
+        /* ① 单排：从大字往下找第一个放得下的字号 */
+        for (var fs = cap1; fs >= MIN_FONT; fs--) {
+            if (measure(text, fs) <= avail + 6) return { fs: fs, rows: null };
+        }
+        /* ② 单排放不下 → 两排，同样从大字往下找 */
+        for (var fs2 = cap2; fs2 >= MIN_FONT; fs2--) {
+            var rows = splitTwoLines(text, avail, fs2);
+            if (rows) return { fs: fs2, rows: rows };
+        }
+        /* ③ 极窄窗口兜底：最小字号单排 */
+        return { fs: MIN_FONT, rows: null };
+    }
+
+    function randomColor() {
+        return 'hsl(' + Math.floor(Math.random() * 360) + ', 80%, 70%)';
+    }
+
+    /* 逐字上色渲染（Array.from 兼容 emoji / 代理对） */
+    function render(text) {
+        if (!text) return;
+        var plan = layoutSubtitle(text);
+        container.classList.toggle('two-line', !!plan.rows);
+        container.style.fontSize = plan.fs + 'px';
+
+        var rows = plan.rows || [text];
+        var frag = document.createDocumentFragment();
+
+        for (var r = 0; r < rows.length; r++) {
+            var chars = Array.from(rows[r]);
+            for (var i = 0; i < chars.length; i++) {
+                var span = document.createElement('span');
+                span.className = 'char';
+                span.textContent = chars[i];
+                span.style.color = randomColor();
+                frag.appendChild(span);
+            }
+            if (r < rows.length - 1) frag.appendChild(document.createElement('br'));
+        }
+        container.replaceChildren(frag);
+    }
+
+    /* 只换色，不重建 DOM（保留排版，省开销） */
+    function recolor() {
+        var kids = container.children;
+        for (var i = 0; i < kids.length; i++) {
+            if (kids[i].style && kids[i].classList.contains('char')) {
+                kids[i].style.color = randomColor();
+            }
+        }
+    }
+
+    function showAt(i) {
+        index = ((i % lines.length) + lines.length) % lines.length;
+        render(lines[index]);
+    }
+
+    /* 每句时长不同，用链式 setTimeout 而不是固定间隔 */
+    function scheduleNext() {
+        if (switchTimer) { clearTimeout(switchTimer); switchTimer = null; }
+        if (paused || singleShot) return;
+        switchTimer = setTimeout(function () {
+            showAt(index + 1);
+            scheduleNext();
+        }, holdMs(lines[index]));
+    }
+
+    function startTimers() {
+        stopTimers();
+        if (paused || singleShot) return;
+        scheduleNext();
+        colorTimer = setInterval(recolor, RECOLOR_MS);
+    }
+
+    function stopTimers() {
+        if (switchTimer) { clearTimeout(switchTimer); switchTimer = null; }
+        if (colorTimer) { clearInterval(colorTimer); colorTimer = null; }
+    }
+
+    /* -----------------------------------------------------------------
+       页面让位逻辑：窗口够高 → 顶部留满字幕区；窗口被往下拖矮 → 留白收缩，
+       设置卡片上滑（卡片层级更高且不透明）把字幕盖住。
+       这样「下拉窗口」就等于「把字幕挡起来」，不用任何开关。
+       ----------------------------------------------------------------- */
+    var cardEl = document.querySelector('.app-container');
+    var IDEAL_PAD = 252;   /* 字幕完整可见所需留白 */
+    var PAGE_GAP = 26;     /* 卡片与字幕之间留的呼吸距离 */
+
+    function fitPage() {
+        if (!cardEl) return;
+        /* clientHeight 比 innerHeight 更贴合真实可视区（含缩放/窗口被屏幕挤压的情况） */
+        var vh = document.documentElement.clientHeight || window.innerHeight;
+        var room = vh - cardEl.offsetHeight - PAGE_GAP;
+        var pad = Math.max(0, Math.min(IDEAL_PAD, room));
+        document.body.style.paddingTop = pad + 'px';
+        /* 兜底：窗口矮到连卡片都装不下时，允许纵向滚动，保证按钮永远够得着 */
+        document.body.style.overflowY = (room < 0) ? 'auto' : 'hidden';
+    }
+
+    /* 窗口尺寸变化：立刻校正留白（拖动窗口时卡片跟手），再防抖重排字幕 */
+    var resizeTimer = null;
+    function onViewportChange() {
+        fitPage();
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(function () {
+            fitPage();
+            if (lines.length) render(lines[index]);
+        }, 90);
+    }
+    window.addEventListener('resize', onViewportChange);
+
+    /* 卡片自身高度变化（宽度变了网格换行等）也要重算 */
+    if (window.ResizeObserver && cardEl) {
+        new ResizeObserver(function () { fitPage(); }).observe(cardEl);
+    }
+
+    /* 对外接口：便于以后接状态文案或自己换词，不用改这段引擎 */
+    window.PSSubtitle = {
+        setLines: function (arr, autoplay) {
+            if (!arr || !arr.length) return;
+            lines = arr.slice();
+            index = 0;
+            singleShot = false;
+            render(lines[0]);
+            if (autoplay !== false) startTimers();
+        },
+        setText: function (text) {
+            if (!text) return;
+            singleShot = true;
+            stopTimers();
+            render(String(text));
+        },
+        pause: function () { paused = true; stopTimers(); },
+        resume: function () { paused = false; singleShot = false; startTimers(); },
+        show: function () { container.classList.remove('hidden'); },
+        hide: function () { container.classList.add('hidden'); },
+        next: function () { showAt(index + 1); scheduleNext(); },
+        prev: function () { showAt(index - 1); scheduleNext(); },
+        lines: function () { return lines.slice(); },
+        current: function () { return lines[index]; }
+    };
+
+    /* 启动：先算让位，再上字幕；布局/字体稳定后再校两次，避免首帧高度误判 */
+    fitPage();
+    render(lines[0]);
+    startTimers();
+    requestAnimationFrame(fitPage);
+    setTimeout(fitPage, 180);
+    window.addEventListener('load', fitPage);
+})();
+</script>
+
+</body>
+</html>
+
